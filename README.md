@@ -1,4 +1,4 @@
-# cli_radio_player
+# cli radio player
 
 A terminal-based internet radio player inspired by the GNOME Shortwave app.
 
