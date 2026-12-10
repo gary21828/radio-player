@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"unicode"
 
 	"github.com/atotto/clipboard"
 )
@@ -17,6 +18,9 @@ var openURL = openURLDefault
 
 func checkHTTPURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
+	if strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+		return "", fmt.Errorf("URL contains a control character")
+	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		return "", fmt.Errorf("invalid URL: %w", err)
@@ -24,10 +28,10 @@ func checkHTTPURL(raw string) (string, error) {
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return "", fmt.Errorf("only http and https URLs are supported")
 	}
-	if parsed.Host == "" {
+	if parsed.Hostname() == "" {
 		return "", fmt.Errorf("URL has no host")
 	}
-	return sanitizeText(raw), nil
+	return parsed.String(), nil
 }
 
 func openURLDefault(raw string) error {
@@ -45,8 +49,5 @@ func openURLDefault(raw string) error {
 	default:
 		cmd = exec.Command("xdg-open", target)
 	}
-	go func() {
-		_ = cmd.Run() // fire and forget; don't hold up the UI
-	}()
-	return nil
+	return cmd.Run()
 }

@@ -2,11 +2,10 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,7 +40,7 @@ func (c *ipcClient) send(command interface{}) error {
 	if c.closed.Load() {
 		return fmt.Errorf("mpv IPC is closed")
 	}
-	if err := c.conn.SetWriteDeadline(time.Now().Add(2 * time.Second)); err != nil {
+	if err := c.conn.SetWriteDeadline(time.Now().Add(250 * time.Millisecond)); err != nil {
 		return err
 	}
 	if _, err := c.conn.Write(data); err != nil {
@@ -62,105 +61,93 @@ func (c *ipcClient) close() {
 	_ = c.conn.Close()
 }
 
-func ipcSocketPath(attempt int) string {
-	return filepath.Join(os.TempDir(), fmt.Sprintf("longwave-%d-%d.sock", os.Getpid(), attempt))
-}
-
 type mpvEvent struct {
 	Event string          `json:"event"`
 	Name  string          `json:"name"`
 	Data  json.RawMessage `json:"data"`
 }
 
-// parseMPVLine extracts a track title from an mpv property-change event.
-// It returns ok=false for replies and unrelated events.
+// parseMPVLine handles metadata updates, including clearing a stale title.
 func parseMPVLine(line string) (track string, ok bool) {
 	var ev mpvEvent
 	if err := json.Unmarshal([]byte(line), &ev); err != nil {
 		return "", false
 	}
-	if ev.Event != "property-change" {
+	if ev.Event != "property-change" || ev.Name != "metadata" {
 		return "", false
 	}
-
-	var value string
-	switch ev.Name {
-	case "metadata":
-		value = metadataTitle(ev.Data)
-	case "media-title":
-		_ = json.Unmarshal(ev.Data, &value)
-	}
-	value = sanitizeText(value)
-	if value == "" {
-		return "", false
-	}
-	return shorten(value, 160), true
+	return shorten(sanitizeText(metadataTitle(ev.Data)), 160), true
 }
 
-// watchIPC waits for mpv to create its socket, subscribes to metadata, and
-// publishes track titles until the session stops or the connection closes.
-func (p *Player) watchIPC(pb *playback, path string) {
-	deadline := time.Now().Add(3 * time.Second)
+func (p *Player) watchIPC(ctx context.Context, pb *playback, attempt *playbackAttempt, path string) {
+	connectCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	dialer := net.Dialer{Timeout: 200 * time.Millisecond}
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
 	var conn net.Conn
-	for time.Now().Before(deadline) {
-		select {
-		case <-pb.stopCh:
-			return
-		default:
-		}
-		c, err := net.DialTimeout("unix", path, 200*time.Millisecond)
+	for {
+		var err error
+		conn, err = dialer.DialContext(connectCtx, "unix", path)
 		if err == nil {
-			conn = c
 			break
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-connectCtx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
-	if conn == nil {
-		return
-	}
+	ticker.Stop()
+	cancel()
 
 	client := newIPCClient(conn)
+	defer client.close()
+
 	p.mu.Lock()
-	if p.active != pb || pb.stopped.Load() {
+	if p.active != pb || pb.attempt != attempt || ctx.Err() != nil {
 		p.mu.Unlock()
-		client.close()
-		_ = os.Remove(path)
 		return
 	}
-	pb.ipc = client
-	volume, paused := p.volume, p.paused
+	// Apply changes requested while the socket was coming up before exposing
+	// the connection to playback controls.
+	for _, command := range [][]any{
+		{"set_property", "volume", p.volume * 100},
+		{"set_property", "pause", p.paused},
+		{"observe_property", 1, "metadata"},
+	} {
+		if err := client.send(command); err != nil {
+			p.mu.Unlock()
+			return
+		}
+	}
+	attempt.ipc = client
 	p.mu.Unlock()
 
-	defer func() {
-		client.close()
-		_ = os.Remove(path)
-		p.mu.Lock()
-		if pb.ipc == client {
-			pb.ipc = nil
-		}
-		p.mu.Unlock()
-	}()
-
-	_ = client.send([]interface{}{"set_property", "volume", volume * 100})
-	_ = client.send([]interface{}{"set_property", "pause", paused})
-	_ = client.send([]interface{}{"observe_property", 1, "metadata"})
-	_ = client.send([]interface{}{"observe_property", 2, "media-title"})
-
 	scanner := bufio.NewScanner(conn)
-	last := ""
+	scanner.Buffer(make([]byte, 4<<10), 256<<10)
 	for scanner.Scan() {
-		select {
-		case <-pb.stopCh:
-			return
-		default:
-		}
 		track, ok := parseMPVLine(scanner.Text())
-		if !ok || track == last {
+		if !ok {
 			continue
 		}
-		last = track
-		p.emitMetadata(pb, track)
+		p.mu.Lock()
+		if p.active == pb && pb.attempt == attempt && attempt.track != track {
+			attempt.track = track
+			select {
+			case p.metadata <- MetadataEvent{Station: pb.station, Generation: pb.generation, Track: track}:
+			default: // A queued notification already causes the UI to read the latest track.
+			}
+		}
+		p.mu.Unlock()
 	}
+
+	p.mu.Lock()
+	if attempt.ipc == client {
+		attempt.ipc = nil
+	}
+	p.mu.Unlock()
 }
 
 func metadataTitle(data json.RawMessage) string {
@@ -168,18 +155,15 @@ func metadataTitle(data json.RawMessage) string {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return ""
 	}
-	for _, key := range []string{"title", "icy-title", "artist", "album"} {
-		raw, exists := fields[key]
-		if !exists {
-			continue
-		}
+	titles := make(map[string]string, len(fields))
+	for key, raw := range fields {
 		var value string
-		if err := json.Unmarshal(raw, &value); err != nil {
-			continue
-		}
-		if strings.TrimSpace(value) != "" {
-			return value
+		if err := json.Unmarshal(raw, &value); err == nil {
+			titles[strings.ToLower(key)] = strings.TrimSpace(value)
 		}
 	}
-	return ""
+	if title := titles["icy-title"]; title != "" {
+		return title
+	}
+	return titles["title"]
 }

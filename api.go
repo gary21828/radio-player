@@ -147,6 +147,9 @@ func fetchJSON(ctx context.Context, path string, dest interface{}) error {
 		}
 		lastErr = err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if lastErr == nil {
 		lastErr = errors.New("no servers configured")
 	}
@@ -172,9 +175,12 @@ func fetchFrom(ctx context.Context, base, path string, dest interface{}) error {
 		return fmt.Errorf("status %d from %s", resp.StatusCode, base)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if err != nil {
 		return err
+	}
+	if len(body) > maxBodyBytes {
+		return fmt.Errorf("response from %s exceeds %d bytes", base, maxBodyBytes)
 	}
 	if err := json.Unmarshal(body, dest); err != nil {
 		return fmt.Errorf("decode response from %s: %w", base, err)
@@ -209,7 +215,11 @@ func applySearchQuery(q url.Values, query string) string {
 			nameWords = append(nameWords, word)
 			continue
 		}
-		q.Set(param, value)
+		if param == "name" {
+			nameWords = append(nameWords, value)
+		} else {
+			q.Set(param, value)
+		}
 	}
 	name := strings.Join(nameWords, " ")
 	if name != "" {
@@ -291,18 +301,25 @@ func ClickStation(uuid string) {
 		defer cancel()
 
 		for _, base := range servers {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/json/url/"+url.PathEscape(uuid), nil)
+			if ctx.Err() != nil {
+				return
+			}
+			attemptCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, base+"/json/url/"+url.PathEscape(uuid), nil)
 			if err != nil {
+				cancel()
 				continue
 			}
 			req.Header.Set("User-Agent", userAgent)
 
 			resp, err := httpClient.Do(req)
 			if err != nil {
+				cancel()
 				continue
 			}
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<10))
 			resp.Body.Close()
+			cancel()
 			if resp.StatusCode == http.StatusOK {
 				return
 			}

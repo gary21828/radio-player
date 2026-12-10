@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -103,7 +104,8 @@ type model struct {
 	session        SessionState
 	showDetails    bool
 	detailsStation Station
-	track          string
+	detailsOffset  int
+	detailsStatus  string
 
 	reqSeq int
 	cancel context.CancelFunc
@@ -219,9 +221,9 @@ type playbackFinished struct {
 	event PlaybackEvent
 }
 
-type metadataReceived struct {
-	event MetadataEvent
-}
+type metadataReceived struct{}
+
+type externalActionResult string
 
 func (m model) waitForPlayback() tea.Cmd {
 	return func() tea.Msg {
@@ -235,11 +237,11 @@ func (m model) waitForPlayback() tea.Cmd {
 
 func (m model) waitForMetadata() tea.Cmd {
 	return func() tea.Msg {
-		event, ok := <-m.player.Metadata()
+		_, ok := <-m.player.Metadata()
 		if !ok {
 			return nil
 		}
-		return metadataReceived{event: event}
+		return metadataReceived{}
 	}
 }
 
@@ -292,7 +294,7 @@ func setItemsPreserveSelection(l *list.Model, items []list.Item) {
 func (m *model) refreshPopular() {
 	items := make([]list.Item, 0, len(m.stations))
 	for _, s := range m.stations {
-		items = append(items, item{station: s, fav: m.favorites.Has(s.StationUUID)})
+		items = append(items, item{station: s, fav: m.favorites.Has(s)})
 	}
 	setItemsPreserveSelection(&m.popular, items)
 }
@@ -306,20 +308,20 @@ func (m *model) refreshFavorites() {
 }
 
 func (m *model) toggleFavorite(s Station) {
-	had := m.favorites.Has(s.StationUUID)
+	if favoriteKey(s) == "" {
+		m.status = "Station has no ID or stream URL"
+		return
+	}
+	previous := m.favorites.Stations
+	had := m.favorites.Has(s)
 	if had {
-		m.favorites.Remove(s.StationUUID)
+		m.favorites.Remove(s)
 	} else {
 		m.favorites.Add(s)
 	}
 
 	if err := m.favorites.Save(); err != nil {
-		// Roll back so the UI never shows state that was not persisted.
-		if had {
-			m.favorites.Add(s)
-		} else {
-			m.favorites.Remove(s.StationUUID)
-		}
+		m.favorites.Stations = previous
 		m.status = "Could not save favorites: " + err.Error()
 	} else if had {
 		m.status = "Removed from favorites"
@@ -359,7 +361,6 @@ func (m *model) startPlay(s Station) {
 	}
 
 	m.err = nil
-	m.track = ""
 	m.session.remember(s)
 	m.session.Volume = m.player.Volume()
 	m.session.Backend = m.player.Backend()
@@ -371,11 +372,11 @@ func (m *model) startPlay(s Station) {
 }
 
 func (m *model) retryStation() {
-	station, ok := m.currentOrSelected()
-	if !ok && m.session.LastStation != nil {
-		station = *m.session.LastStation
-		ok = true
+	if m.session.LastStation != nil {
+		m.startPlay(*m.session.LastStation)
+		return
 	}
+	station, ok := m.selectedStation()
 	if !ok {
 		m.status = "Nothing to retry"
 		return
@@ -414,58 +415,37 @@ func (m *model) togglePause() {
 	}
 }
 
-func (m *model) copyStreamURL() {
-	station, ok := m.currentOrSelected()
-	if !ok {
-		m.status = "No station selected"
-		return
+func copyStreamURL(station Station) tea.Cmd {
+	return func() tea.Msg {
+		target, err := checkHTTPURL(station.StreamURL())
+		if err == nil {
+			err = clipboardWrite(target)
+		}
+		if err != nil {
+			return externalActionResult("Could not copy URL: " + err.Error())
+		}
+		return externalActionResult("Stream URL copied")
 	}
-	target, err := checkHTTPURL(station.StreamURL())
-	if err != nil {
-		m.status = "Could not copy URL: " + err.Error()
-		return
-	}
-	if err := clipboardWrite(target); err != nil {
-		m.status = "Could not copy URL: " + err.Error()
-		return
-	}
-	m.status = "Stream URL copied"
 }
 
-func (m *model) openStationHomepage() {
-	station, ok := m.currentOrSelected()
-	if !ok {
-		m.status = "No station selected"
-		return
+func openStationHomepage(station Station) tea.Cmd {
+	return func() tea.Msg {
+		if strings.TrimSpace(station.Homepage) == "" {
+			return externalActionResult("Station has no homepage")
+		}
+		if err := openURL(station.Homepage); err != nil {
+			return externalActionResult("Could not open homepage: " + err.Error())
+		}
+		return externalActionResult("Homepage opened")
 	}
-	if station.Homepage == "" {
-		m.status = "Station has no homepage"
-		return
-	}
-	if err := openURL(station.Homepage); err != nil {
-		m.status = "Could not open homepage: " + err.Error()
-		return
-	}
-	m.status = "Homepage opened"
 }
 
 func (m *model) resizeLists() {
 	widths, heights, _ := m.layout()
-	listWidth := func(w int) int {
-		if w-2 < 1 {
-			return 1
-		}
-		return w - 2
-	}
-	listHeight := func(h int) int {
-		if h-3 < 1 {
-			return 1
-		}
-		return h - 3
-	}
-
-	m.popular.SetSize(listWidth(widths[0]), listHeight(heights[0]))
-	m.favoritesList.SetSize(listWidth(widths[1]), listHeight(heights[1]))
+	m.popular.SetShowPagination(heights[0] >= 8)
+	m.favoritesList.SetShowPagination(heights[1] >= 8)
+	m.popular.SetSize(max(1, widths[0]-2), max(1, heights[0]-3))
+	m.favoritesList.SetSize(max(1, widths[1]-2), max(1, heights[1]-3))
 }
 
 // layout divides the screen into Popular, Favorites and Now Playing panes.
@@ -529,14 +509,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		m.resizeLists()
 
-		inputWidth := msg.Width - 8
-		if inputWidth < 10 {
-			inputWidth = 10
-		}
-		if inputWidth > 60 {
-			inputWidth = 60
-		}
-		m.input.Width = inputWidth
+		m.input.Width = min(60, max(1, msg.Width-5))
 		return m, nil
 
 	case stationsLoaded:
@@ -583,26 +556,28 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch ev.Kind {
 		case PlaybackRetrying:
-			m.status = fmt.Sprintf("Reconnecting to %s (attempt %d)...", ev.Station.DisplayName(), ev.Attempt)
+			m.status = fmt.Sprintf("Reconnecting to %s (attempt %d)...", ev.Station.DisplayName(), ev.Attempt+1)
 			if ev.Err != nil {
 				m.status += " " + ev.Err.Error()
 			}
+		case PlaybackRestarted:
+			m.status = "▶ Playing: " + ev.Station.DisplayName()
 		case PlaybackFailed:
-			m.track = ""
 			m.status = fmt.Sprintf("Playback failed: %s: %v", ev.Station.DisplayName(), ev.Err)
 		case PlaybackEnded:
-			m.track = ""
 			m.status = "Stream ended: " + ev.Station.DisplayName()
 		}
 		return m, m.waitForPlayback()
 
 	case metadataReceived:
-		ev := msg.event
-		if ev.Generation != m.player.Generation() {
-			return m, m.waitForMetadata()
-		}
-		m.track = ev.Track
 		return m, m.waitForMetadata()
+
+	case externalActionResult:
+		m.status = string(msg)
+		if m.showDetails {
+			m.detailsStatus = m.status
+		}
+		return m, nil
 
 	case spinner.TickMsg:
 		if !m.loading {
@@ -624,14 +599,21 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch msg.String() {
 			case "d", "esc":
 				m.showDetails = false
-				return m, nil
+			case "up", "k":
+				m.detailsOffset = max(0, m.detailsOffset-1)
+			case "down", "j":
+				_, visible, lines := m.detailsContent()
+				m.detailsOffset = min(max(0, len(lines)-visible), m.detailsOffset+1)
+			case "c":
+				return m, copyStreamURL(m.detailsStation)
+			case "u":
+				return m, openStationHomepage(m.detailsStation)
 			case "q":
 				m.cancelPending()
 				m.player.Stop()
 				return m, tea.Quit
-			default:
-				return m, nil
 			}
+			return m, nil
 		}
 
 		if m.searching {
@@ -670,18 +652,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.searching = true
 			m.setFocus(focusPopular)
 			m.input.SetValue(m.session.LastQuery)
-			m.input.Focus()
-			return m, textinput.Blink
+			m.input.CursorEnd()
+			cmd := m.input.Focus()
+			return m, cmd
 
-		case "tab":
-			if m.focus == focusPopular {
-				m.setFocus(focusFavorites)
-			} else {
-				m.setFocus(focusPopular)
-			}
-			return m, nil
-
-		case "shift+tab":
+		case "tab", "shift+tab":
 			if m.focus == focusPopular {
 				m.setFocus(focusFavorites)
 			} else {
@@ -713,7 +688,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "s":
 			m.player.Stop()
-			m.track = ""
 			m.status = "Stopped"
 			return m, nil
 
@@ -740,20 +714,31 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "d":
 			if station, ok := m.currentOrSelected(); ok {
 				m.detailsStation = station
+				m.detailsOffset = 0
+				m.detailsStatus = ""
 				m.showDetails = true
 			} else {
 				m.status = "No station selected"
 			}
 			return m, nil
 
-		case "c":
-			m.copyStreamURL()
-			return m, nil
-
-		case "u":
-			m.openStationHomepage()
-			return m, nil
+		case "c", "u":
+			station, ok := m.currentOrSelected()
+			if !ok {
+				m.status = "No station selected"
+				return m, nil
+			}
+			if msg.String() == "c" {
+				return m, copyStreamURL(station)
+			}
+			return m, openStationHomepage(station)
 		}
+	}
+
+	if m.searching {
+		var cmd tea.Cmd
+		m.input, cmd = m.input.Update(msg)
+		return m, cmd
 	}
 
 	var cmd tea.Cmd
@@ -770,6 +755,9 @@ func (m model) View() string {
 		return m.renderDetails()
 	}
 
+	if m.width < 30 || m.height < 8 || m.width < 72 && m.height < 16 {
+		return m.renderCompact()
+	}
 	widths, heights, stacked := m.layout()
 
 	popular := m.renderListPane(
@@ -788,7 +776,8 @@ func (m model) View() string {
 		m.focus == focusFavorites,
 		emptyStyle.Render("No favorites yet.\nPress f on a station to add it."),
 	)
-	playing := m.renderPlayingPane(widths[2], heights[2])
+	state := m.player.state()
+	playing := m.renderPlayingPane(widths[2], heights[2], state)
 
 	var main string
 	if stacked {
@@ -816,7 +805,7 @@ func (m model) View() string {
 			status = ansi.Truncate(status, width-2, "…")
 		}
 		style := statusStyle
-		if m.player.IsPlaying() {
+		if state.station != nil {
 			style = playingStyle
 		}
 		bottom = style.Render(status) + "\n" +
@@ -824,6 +813,37 @@ func (m model) View() string {
 	}
 
 	return main + "\n" + bottom
+}
+
+func (m model) renderCompact() string {
+	pane := "Popular"
+	if m.focus == focusFavorites {
+		pane = "Favorites"
+	} else if m.popularSearch {
+		pane = "Search"
+	}
+	selected := pane + " · No station selected"
+	if station, ok := m.selectedStation(); ok {
+		selected = pane + " · " + station.DisplayName()
+	}
+	status := sanitizeText(m.status)
+	state := m.player.state()
+	playing := "Not playing"
+	if state.station != nil {
+		playing = state.station.DisplayName()
+		if state.reconnecting {
+			playing = "Reconnecting · " + playing
+		} else if state.paused {
+			playing = "Paused · " + playing
+		} else {
+			playing = "▶ " + playing
+		}
+	}
+	lines := []string{selected, playing, status, "Tab panes · ↑↓ navigate · / search · q quit"}
+	if m.searching {
+		lines = []string{"/ " + m.input.View(), "Enter to search · Esc to cancel"}
+	}
+	return block(strings.Join(lines, "\n"), min(m.height, len(lines)), m.width)
 }
 
 func (m model) popularTitle() string {
@@ -878,7 +898,7 @@ func (m model) renderListPane(title string, l *list.Model, width, height int, fo
 	return renderPane(title, body, contentWidth, contentHeight, borderStyle, titleStyle)
 }
 
-func (m model) renderPlayingPane(width, height int) string {
+func (m model) renderPlayingPane(width, height int, state playbackState) string {
 	contentWidth := width - 2
 	contentHeight := height - 2
 	if contentWidth < 1 {
@@ -889,7 +909,7 @@ func (m model) renderPlayingPane(width, height int) string {
 	}
 
 	var lines []string
-	station := m.player.Current()
+	station := state.station
 	if station == nil {
 		lines = []string{
 			paneTitleDimStyle.Render("● Not playing"),
@@ -899,37 +919,38 @@ func (m model) renderPlayingPane(width, height int) string {
 		if summary := m.session.summary(); summary != "" {
 			lines = append(lines, "", helpStyle.Render(summary))
 		}
-		lines = append(lines, "", helpStyle.Render(fmt.Sprintf("backend: %s · vol %.0f%% · d details", backendName(m.session.Backend), m.player.Volume()*100)))
+		lines = append(lines, "", helpStyle.Render(fmt.Sprintf("%s · vol %.0f%%", backendName(m.session.Backend), state.volume*100)))
 	} else {
-		status := "▶ LIVE"
-		if m.player.Paused() {
+		status := "▶ PLAYING"
+		if state.reconnecting {
+			status = "RECONNECTING"
+		} else if state.paused {
 			status = "❚❚ PAUSED"
 		}
 		lines = append(lines, liveTitleStyle.Render(status))
 		lines = append(lines, lipgloss.NewStyle().Bold(true).Render(
 			ansi.Truncate(station.DisplayName(), contentWidth, "…"),
 		))
-		if m.track != "" {
-			lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color("#F1FA8C")).Render(
-				"♪ "+ansi.Truncate(m.track, contentWidth, "…"),
-			))
+		if state.track != "" {
+			lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color("#F1FA8C")).Render("♪ "+state.track))
 		}
+		controls := fmt.Sprintf("%s · vol %.0f%%", state.backend, state.volume*100)
+		if state.backend == "ffplay" {
+			controls = state.backend
+		}
+		lines = append(lines, helpStyle.Render(controls))
 		if description := station.Description(); description != "" {
 			lines = append(lines, wrapText(description, contentWidth)...)
 		}
-		if m.favorites.Has(station.StationUUID) {
+		if m.favorites.Has(*station) {
 			lines = append(lines, "★ Favorite")
 		}
-		lines = append(lines, "", helpStyle.Render(fmt.Sprintf(
-			"backend: %s · vol %.0f%% · r retry · d details",
-			backendName(m.player.Backend()), m.player.Volume()*100,
-		)))
 	}
 
 	body := block(strings.Join(lines, "\n"), contentHeight-1, contentWidth)
 	borderStyle := paneStyle
 	titleStyle := paneTitleDimStyle
-	if m.player.IsPlaying() {
+	if station != nil {
 		borderStyle = livePaneStyle
 		titleStyle = liveTitleStyle
 	}
@@ -963,59 +984,13 @@ func block(s string, height, width int) string {
 }
 
 func wrapText(s string, width int) []string {
-	if width <= 0 {
-		return nil
-	}
-	words := strings.Fields(s)
-	if len(words) == 0 {
-		return nil
-	}
-	var lines []string
-	current := ""
-	for _, word := range words {
-		candidate := word
-		if current != "" {
-			candidate = current + " " + word
-		}
-		if ansi.StringWidth(candidate) <= width {
-			current = candidate
-			continue
-		}
-		if current != "" {
-			lines = append(lines, current)
-		}
-		current = word
-	}
-	if current != "" {
-		lines = append(lines, current)
-	}
-	return lines
+	return strings.Split(ansi.Hardwrap(ansi.Wordwrap(s, width, ""), width, false), "\n")
 }
 
-func (m model) renderDetails() string {
+func (m model) detailsContent() (width, visible int, lines []string) {
 	s := m.detailsStation
-	w := m.width
-	if w <= 0 {
-		w = 80
-	}
-	if w > 92 {
-		w = 92
-	}
-	if w < 32 {
-		w = 32
-	}
-	h := m.height
-	if h <= 0 {
-		h = 24
-	}
-	contentW := w - 4
-	contentH := h - 4
-	if contentH < 10 {
-		contentH = 10
-	}
-	if contentH > 20 {
-		contentH = 20
-	}
+	width = max(1, min(92, m.width)-2)
+	visible = max(0, m.height-4)
 
 	lastCheck := "unknown"
 	switch s.LastCheckOK {
@@ -1025,31 +1000,49 @@ func (m model) renderDetails() string {
 		lastCheck = "reported offline"
 	}
 
-	lines := []string{paneTitleStyle.Render("Station details"), ""}
 	add := func(label, value string) {
 		if value == "" {
 			value = "—"
 		}
-		lines = append(lines, wrapText(label+": "+sanitizeText(value), contentW)...)
+		lines = append(lines, wrapText(label+": "+sanitizeText(value), width)...)
 	}
 	add("Name", s.DisplayName())
 	add("Country", strings.TrimSpace(s.Country+" "+s.CountryCode))
 	add("State", s.State)
 	add("Language", s.Language)
 	add("Tags", s.Tags)
-	add("Codec", strings.TrimSpace(fmt.Sprintf("%s · %d kbps", s.Codec, s.Bitrate)))
-	if s.Codec == "" && s.Bitrate <= 0 {
-		lines[len(lines)-1] = "Codec: —"
+	codec := sanitizeText(s.Codec)
+	if s.Bitrate > 0 {
+		bitrate := fmt.Sprintf("%d kbps", s.Bitrate)
+		if codec == "" {
+			codec = bitrate
+		} else {
+			codec += " · " + bitrate
+		}
 	}
+	add("Codec", codec)
 	add("Votes", fmt.Sprintf("%d", s.Votes))
 	add("Clicks", fmt.Sprintf("%d", s.ClickCount))
 	add("Last check", lastCheck)
 	add("Stream URL", s.StreamURL())
 	add("Homepage", s.Homepage)
-	lines = append(lines, "", helpStyle.Render("d or Esc to close · c copy URL · u open homepage"))
+	return width, visible, lines
+}
 
-	body := block(strings.Join(lines, "\n"), contentH, contentW)
-	return focusedPaneStyle.Width(contentW).Height(contentH).Render(body)
+func (m model) renderDetails() string {
+	if m.height < 4 || m.width < 3 {
+		return block("Station details · Esc to close", min(1, m.height), m.width)
+	}
+	width, visible, lines := m.detailsContent()
+	offset := min(m.detailsOffset, max(0, len(lines)-visible))
+	header := paneTitleStyle.Render("Station details")
+	footer := m.detailsStatus
+	if footer == "" {
+		footer = "↑↓ scroll · c copy · u open · Esc close"
+	}
+	lines = append([]string{header}, lines[offset:min(len(lines), offset+visible)]...)
+	lines = append(lines, helpStyle.Render(sanitizeText(footer)))
+	return focusedPaneStyle.Width(width).Render(block(strings.Join(lines, "\n"), len(lines), width))
 }
 
 func backendName(backend string) string {
@@ -1066,29 +1059,25 @@ func (m model) helpText() string {
 	return "Tab panes · ↑↓ navigate · Enter play · f favorite · r retry · d details · c copy · u open · +/- volume · space pause · / search · p popular · l favorites · s stop · q quit"
 }
 
-func main() {
+func run() error {
 	m := initialModel()
+	defer m.cancelPending()
 	defer m.player.Stop()
 
-	// Bubble Tea handles SIGINT/SIGTERM and returns from Run, which triggers the
-	// deferred Stop above. Hangup/quit signals bypass it, so stop the child
-	// explicitly before leaving.
-	hangups := make(chan os.Signal, 1)
-	signal.Notify(hangups, syscall.SIGHUP, syscall.SIGQUIT)
-	defer signal.Stop(hangups)
-	go func() {
-		sig := <-hangups
-		m.player.Stop()
-		if s, ok := sig.(syscall.Signal); ok {
-			os.Exit(128 + int(s))
-		}
-		os.Exit(1)
-	}()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	defer stop()
 
-	p := tea.NewProgram(m, tea.WithAltScreen())
-	if _, err := p.Run(); err != nil {
-		m.player.Stop()
-		fmt.Printf("Error: %v\n", err)
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx), tea.WithoutSignalHandler())
+	_, err := p.Run()
+	if ctx.Err() != nil && errors.Is(err, tea.ErrProgramKilled) {
+		return nil
+	}
+	return err
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 }

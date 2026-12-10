@@ -15,6 +15,7 @@ const (
 
 type Favorites struct {
 	Stations []Station `json:"stations"`
+	loadErr  error
 }
 
 func configDir() (string, error) {
@@ -78,17 +79,27 @@ func LoadFavorites() (*Favorites, error) {
 		return fav, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return &Favorites{Stations: []Station{}}, fmt.Errorf("load favorites: %w", err)
+		err = fmt.Errorf("load favorites: %w", err)
+		return &Favorites{loadErr: err}, err
 	}
 
 	// First run after the rename: migrate the old shortwave-term library.
-	if legacyPath, lerr := legacyFavoritesPath(); lerr == nil {
-		if legacy, lerr := readFavoritesFile(legacyPath); lerr == nil && len(legacy.Stations) > 0 {
-			if saveErr := legacy.Save(); saveErr != nil {
-				return legacy, fmt.Errorf("migrate favorites: %w", saveErr)
+	legacyPath, err := legacyFavoritesPath()
+	if err != nil {
+		return &Favorites{loadErr: err}, err
+	}
+	legacy, err := readFavoritesFile(legacyPath)
+	if err == nil {
+		if len(legacy.Stations) > 0 {
+			if err := legacy.Save(); err != nil {
+				return legacy, fmt.Errorf("migrate favorites: %w", err)
 			}
-			return legacy, nil
 		}
+		return legacy, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		err = fmt.Errorf("load legacy favorites: %w", err)
+		return &Favorites{loadErr: err}, err
 	}
 
 	return &Favorites{Stations: []Station{}}, nil
@@ -99,6 +110,9 @@ func LoadFavorites() (*Favorites, error) {
 func (f *Favorites) Save() error {
 	if f == nil {
 		return nil
+	}
+	if f.loadErr != nil {
+		return f.loadErr
 	}
 	if f.Stations == nil {
 		f.Stations = []Station{}
@@ -120,7 +134,7 @@ func atomicWriteJSON(path string, value interface{}) error {
 	}
 
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create config directory: %w", err)
 	}
 
@@ -142,43 +156,44 @@ func atomicWriteJSON(path string, value interface{}) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
-		return err
-	}
 	return os.Rename(tmpName, path)
 }
 
-func (f *Favorites) Add(s Station) {
-	if f == nil {
-		return
+func favoriteKey(s Station) string {
+	if s.StationUUID != "" {
+		return "uuid:" + s.StationUUID
 	}
-	for _, existing := range f.Stations {
-		if existing.StationUUID == s.StationUUID {
-			return
-		}
+	if stream := s.StreamURL(); stream != "" {
+		return "url:" + stream
+	}
+	return ""
+}
+
+func (f *Favorites) Add(s Station) {
+	if favoriteKey(s) == "" || f.Has(s) {
+		return
 	}
 	f.Stations = append(f.Stations, s)
 }
 
-func (f *Favorites) Remove(uuid string) {
-	if f == nil {
-		return
-	}
+func (f *Favorites) Remove(station Station) {
+	key := favoriteKey(station)
 	filtered := make([]Station, 0, len(f.Stations))
 	for _, s := range f.Stations {
-		if s.StationUUID != uuid {
+		if favoriteKey(s) != key {
 			filtered = append(filtered, s)
 		}
 	}
 	f.Stations = filtered
 }
 
-func (f *Favorites) Has(uuid string) bool {
-	if f == nil || uuid == "" {
+func (f *Favorites) Has(station Station) bool {
+	key := favoriteKey(station)
+	if key == "" {
 		return false
 	}
 	for _, s := range f.Stations {
-		if s.StationUUID == uuid {
+		if favoriteKey(s) == key {
 			return true
 		}
 	}

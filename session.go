@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,7 +12,7 @@ import (
 type SessionState struct {
 	LastStation *Station `json:"last_station,omitempty"`
 	LastQuery   string   `json:"last_query,omitempty"`
-	Volume      float64  `json:"volume,omitempty"`
+	Volume      float64  `json:"volume"`
 	Backend     string   `json:"backend,omitempty"`
 }
 
@@ -32,16 +31,13 @@ func LoadSession() SessionState {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return SessionState{Volume: 1}
-		}
 		return SessionState{Volume: 1}
 	}
-	var state SessionState
+	state := SessionState{Volume: 1}
 	if err := json.Unmarshal(data, &state); err != nil {
 		return SessionState{Volume: 1}
 	}
-	if state.Volume <= 0 || state.Volume > 1 {
+	if state.Volume < 0 || state.Volume > 1 {
 		state.Volume = 1
 	}
 	return state
@@ -55,12 +51,8 @@ func (s SessionState) Save() error {
 	return atomicWriteJSON(path, s)
 }
 
-func (s *SessionState) remember(s2 Station) {
-	if s2.StationUUID == "" {
-		return
-	}
-	copy := s2
-	s.LastStation = &copy
+func (s *SessionState) remember(station Station) {
+	s.LastStation = &station
 }
 
 func (s SessionState) summary() string {
