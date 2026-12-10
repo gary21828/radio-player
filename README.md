@@ -1,4 +1,4 @@
-# Longwave
+# CLI Radio Player
 
 A terminal-based internet radio player inspired by the GNOME Shortwave app.
 
@@ -47,10 +47,10 @@ sudo pacman -S mpv
 ## Build & Run
 
 ```bash
-cd longwave
+cd cli-online-radio
 go mod tidy
-go build -o longwave .
-./longwave
+go build -o cli-online-radio .
+./cli-online-radio
 ```
 
 Or run directly:
