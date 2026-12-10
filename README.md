@@ -1,4 +1,4 @@
-# CLI Radio Player
+# cli_radio_player
 
 A terminal-based internet radio player inspired by the GNOME Shortwave app.
 
@@ -8,9 +8,9 @@ Search and play from the community [Radio Browser](https://www.radio-browser.inf
 
 - Single-page dashboard with three panes: Popular, Favorites and Now Playing
 - Browse popular stations or search by name/tag/country/codec; results replace the Popular pane
-- Favorites library stored in `~/.config/longwave/favorites.json`
+- Favorites library stored in `~/.config/cli_radio_player/favorites.json`
   (respects `$XDG_CONFIG_HOME`)
-- Session state (last station, query, volume) in `~/.config/longwave/session.json`
+- Session state (last station, query, volume) in `~/.config/cli_radio_player/session.json`
 - Playback via `mpv` (preferred) or `ffplay`; the active backend is shown in the UI
 - Automatic reconnect with backoff after a stream drops
 - Live ICY track titles in the Now Playing pane (mpv IPC)
@@ -21,7 +21,7 @@ Search and play from the community [Radio Browser](https://www.radio-browser.inf
 - Clean Bubble Tea TUI
 - Failover and caching across Radio Browser servers
 
-Favorites from the old `shortwave-term` config directory are migrated automatically on first run.
+Favorites from previous config directories (`longwave`, `shortwave-term`) are migrated automatically on first run.
 
 ## Requirements
 
@@ -47,10 +47,9 @@ sudo pacman -S mpv
 ## Build & Run
 
 ```bash
-cd cli-online-radio
-go mod tidy
-go build -o cli-online-radio .
-./cli-online-radio
+cd cli_radio_player
+go build -o cli_radio_player .
+./cli_radio_player
 ```
 
 Or run directly:
@@ -72,7 +71,7 @@ go run .
 | /         | Search; results appear in the Popular pane  |
 | p         | Focus Popular and reload popular stations   |
 | l         | Focus the Favorites pane                    |
-| d         | Show station details (d or Esc to close)    |
+| d         | Show station details (↑ / ↓ to scroll, d or Esc to close)    |
 | c         | Copy the stream URL                         |
 | u         | Open the station homepage                   |
 | + / =     | Volume up                                   |
@@ -82,9 +81,9 @@ go run .
 | q         | Quit                                        |
 | Esc       | Cancel search or close details              |
 
-The Now Playing pane always shows the current station, any live track title,
-the active backend and volume. On narrow terminals the three panes stack
-vertically.
+The Now Playing pane shows the active station, backend and available mpv
+track and volume information. Narrow terminals stack the panes. Very small
+terminals show the focused selection and playback status in a compact view.
 
 ### Search syntax
 
@@ -93,7 +92,7 @@ Plain words search station names. Prefixes search other fields:
 ```text
 jazz
 jazz tag:smooth
-tag:jazz country:de
+tag:jazz cc:de
 codec:MP3 language:english
 ```
 
@@ -105,6 +104,7 @@ Supported prefixes: `name:`, `tag:`, `country:`, `cc:` (country code),
 - Stations come from radio-browser.info. You can add custom streams by extending the favorites format or the code.
 - The popular list is cached in memory for five minutes to avoid repeat API calls.
 - Volume, pause and live track metadata require mpv. With the ffplay fallback, playback still works but those controls are unavailable.
+- Stream playback and homepage shortcuts support HTTP and HTTPS URLs.
 - System volume still affects the output; mpv's volume is an additional software gain.
 - Click reporting uses Radio Browser's `/json/url/{uuid}` endpoint.
 

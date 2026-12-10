@@ -1,4 +1,4 @@
-module longwave
+module cli_radio_player
 
 go 1.22
 

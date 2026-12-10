@@ -8,10 +8,11 @@ import (
 	"path/filepath"
 )
 
-const (
-	appName       = "longwave"
-	legacyAppName = "shortwave-term"
-)
+const appName = "cli_radio_player"
+
+// Previous config directory names, newest first. Favorites are migrated
+// from the first one found on first run.
+var legacyAppNames = []string{"longwave", "shortwave-term"}
 
 type Favorites struct {
 	Stations []Station `json:"stations"`
@@ -38,16 +39,20 @@ func favoritesPath() (string, error) {
 	return filepath.Join(dir, "favorites.json"), nil
 }
 
-func legacyFavoritesPath() (string, error) {
+func legacyFavoritesPaths() ([]string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil || dir == "" {
 		home, herr := os.UserHomeDir()
 		if herr != nil {
-			return "", herr
+			return nil, herr
 		}
 		dir = filepath.Join(home, ".config")
 	}
-	return filepath.Join(dir, legacyAppName, "favorites.json"), nil
+	paths := make([]string, 0, len(legacyAppNames))
+	for _, name := range legacyAppNames {
+		paths = append(paths, filepath.Join(dir, name, "favorites.json"))
+	}
+	return paths, nil
 }
 
 func readFavoritesFile(path string) (*Favorites, error) {
@@ -83,23 +88,25 @@ func LoadFavorites() (*Favorites, error) {
 		return &Favorites{loadErr: err}, err
 	}
 
-	// First run after the rename: migrate the old shortwave-term library.
-	legacyPath, err := legacyFavoritesPath()
+	// First run after a rename: migrate the old libraries, newest first.
+	legacyPaths, err := legacyFavoritesPaths()
 	if err != nil {
 		return &Favorites{loadErr: err}, err
 	}
-	legacy, err := readFavoritesFile(legacyPath)
-	if err == nil {
-		if len(legacy.Stations) > 0 {
-			if err := legacy.Save(); err != nil {
-				return legacy, fmt.Errorf("migrate favorites: %w", err)
+	for _, legacyPath := range legacyPaths {
+		legacy, err := readFavoritesFile(legacyPath)
+		if err == nil {
+			if len(legacy.Stations) > 0 {
+				if err := legacy.Save(); err != nil {
+					return legacy, fmt.Errorf("migrate favorites: %w", err)
+				}
 			}
+			return legacy, nil
 		}
-		return legacy, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		err = fmt.Errorf("load legacy favorites: %w", err)
-		return &Favorites{loadErr: err}, err
+		if !errors.Is(err, os.ErrNotExist) {
+			err = fmt.Errorf("load legacy favorites: %w", err)
+			return &Favorites{loadErr: err}, err
+		}
 	}
 
 	return &Favorites{Stations: []Station{}}, nil
@@ -138,7 +145,7 @@ func atomicWriteJSON(path string, value interface{}) error {
 		return fmt.Errorf("create config directory: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(dir, ".longwave-*.json")
+	tmp, err := os.CreateTemp(dir, ".cli_radio_player-*.json")
 	if err != nil {
 		return err
 	}

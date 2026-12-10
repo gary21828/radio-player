@@ -167,7 +167,7 @@ func (p *Player) startLocked(pb *playback, stream string, stderr *limitedBuffer,
 	var args []string
 	var socket string
 	if pb.backend == "mpv" {
-		dir, err := os.MkdirTemp("", "longwave-")
+		dir, err := os.MkdirTemp("", "cli_radio_player-")
 		if err != nil {
 			return nil, fmt.Errorf("create mpv socket directory: %w", err)
 		}

@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	userAgent      = "Longwave/1.0"
+	userAgent      = "cli_radio_player/1.0"
 	requestTimeout = 15 * time.Second
 	serverTimeout  = 6 * time.Second
 	maxBodyBytes   = 8 << 20
