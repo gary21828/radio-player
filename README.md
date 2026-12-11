@@ -1,4 +1,4 @@
-# cli radio player
+# cli_radio_player
 
 A terminal-based internet radio player inspired by the GNOME Shortwave app.
 
@@ -11,6 +11,7 @@ Search and play from the community [Radio Browser](https://www.radio-browser.inf
 - Favorites library stored in `~/.config/cli_radio_player/favorites.json`
   (respects `$XDG_CONFIG_HOME`)
 - Session state (last station, query, volume) in `~/.config/cli_radio_player/session.json`
+  (respects `$XDG_CONFIG_HOME`)
 - Playback via `mpv` (preferred) or `ffplay`; the active backend is shown in the UI
 - Automatic reconnect with backoff after a stream drops
 - Live ICY track titles in the Now Playing pane (mpv IPC)
@@ -21,7 +22,9 @@ Search and play from the community [Radio Browser](https://www.radio-browser.inf
 - Clean Bubble Tea TUI
 - Failover and caching across Radio Browser servers
 
-Favorites from previous config directories (`longwave`, `shortwave-term`) are migrated automatically on first run.
+If you upgrade from `longwave` or `shortwave-term`, the player looks for favorites
+and session settings in the previous config directories. Existing files in
+`cli_radio_player` take precedence, and future saves use that directory.
 
 ## Requirements
 
@@ -47,7 +50,8 @@ sudo pacman -S mpv
 ## Build & Run
 
 ```bash
-cd cli_radio_player
+git clone https://github.com/gary21828/radio-player.git
+cd radio-player
 go build -o cli_radio_player .
 ./cli_radio_player
 ```

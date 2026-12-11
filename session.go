@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,22 +26,44 @@ func sessionPath() (string, error) {
 }
 
 func LoadSession() SessionState {
+	defaults := SessionState{Volume: 1}
 	path, err := sessionPath()
 	if err != nil {
-		return SessionState{Volume: 1}
+		return defaults
 	}
+	state, err := readSessionFile(path)
+	if err == nil {
+		return state
+	}
+
+	// Restore old settings only when the current file has not been created.
+	if errors.Is(err, os.ErrNotExist) {
+		for _, previous := range legacyConfigPaths(path) {
+			state, err := readSessionFile(previous)
+			if err == nil {
+				return state
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				break
+			}
+		}
+	}
+	return defaults
+}
+
+func readSessionFile(path string) (SessionState, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return SessionState{Volume: 1}
+		return SessionState{}, err
 	}
 	state := SessionState{Volume: 1}
 	if err := json.Unmarshal(data, &state); err != nil {
-		return SessionState{Volume: 1}
+		return SessionState{}, err
 	}
 	if state.Volume < 0 || state.Volume > 1 {
 		state.Volume = 1
 	}
-	return state
+	return state, nil
 }
 
 func (s SessionState) Save() error {

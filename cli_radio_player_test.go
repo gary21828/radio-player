@@ -35,6 +35,36 @@ func TestSessionPersistsMute(t *testing.T) {
 	}
 }
 
+func TestSessionRestoredAfterRename(t *testing.T) {
+	useTempConfig(t)
+	previous := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "longwave", "session.json")
+	migrated := SessionState{
+		LastStation: &Station{Name: "Jazz Radio", URL: "https://example.org/jazz"},
+		LastQuery:   "jazz",
+		Volume:      0,
+	}
+	if err := atomicWriteJSON(previous, migrated); err != nil {
+		t.Fatal(err)
+	}
+
+	restored := LoadSession()
+	if restored.LastStation == nil || *restored.LastStation != *migrated.LastStation ||
+		restored.LastQuery != migrated.LastQuery || restored.Volume != migrated.Volume {
+		t.Fatalf("previous session was not restored: %+v", restored)
+	}
+
+	restored.LastQuery = "classical"
+	if err := restored.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if current := LoadSession(); current.LastQuery != "classical" {
+		t.Fatalf("current session did not take precedence: %+v", current)
+	}
+	if previousState, err := readSessionFile(previous); err != nil || previousState.LastQuery != "jazz" {
+		t.Fatalf("previous session changed: %+v, %v", previousState, err)
+	}
+}
+
 func TestUnreadableFavoritesArePreserved(t *testing.T) {
 	useTempConfig(t)
 	path, err := favoritesPath()

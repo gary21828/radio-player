@@ -10,8 +10,7 @@ import (
 
 const appName = "cli_radio_player"
 
-// Previous config directory names, newest first. Favorites are migrated
-// from the first one found on first run.
+// Previous config directory names, newest first.
 var legacyAppNames = []string{"longwave", "shortwave-term"}
 
 type Favorites struct {
@@ -39,20 +38,15 @@ func favoritesPath() (string, error) {
 	return filepath.Join(dir, "favorites.json"), nil
 }
 
-func legacyFavoritesPaths() ([]string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil || dir == "" {
-		home, herr := os.UserHomeDir()
-		if herr != nil {
-			return nil, herr
-		}
-		dir = filepath.Join(home, ".config")
-	}
+// legacyConfigPaths finds the previous locations of a file in the current config directory.
+func legacyConfigPaths(path string) []string {
+	root := filepath.Dir(filepath.Dir(path))
+	filename := filepath.Base(path)
 	paths := make([]string, 0, len(legacyAppNames))
 	for _, name := range legacyAppNames {
-		paths = append(paths, filepath.Join(dir, name, "favorites.json"))
+		paths = append(paths, filepath.Join(root, name, filename))
 	}
-	return paths, nil
+	return paths
 }
 
 func readFavoritesFile(path string) (*Favorites, error) {
@@ -88,12 +82,8 @@ func LoadFavorites() (*Favorites, error) {
 		return &Favorites{loadErr: err}, err
 	}
 
-	// First run after a rename: migrate the old libraries, newest first.
-	legacyPaths, err := legacyFavoritesPaths()
-	if err != nil {
-		return &Favorites{loadErr: err}, err
-	}
-	for _, legacyPath := range legacyPaths {
+	// Check previous config directories when the current library is missing.
+	for _, legacyPath := range legacyConfigPaths(path) {
 		legacy, err := readFavoritesFile(legacyPath)
 		if err == nil {
 			if len(legacy.Stations) > 0 {
