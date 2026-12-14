@@ -37,7 +37,15 @@ func TestSessionPersistsMute(t *testing.T) {
 
 func TestSessionRestoredAfterRename(t *testing.T) {
 	useTempConfig(t)
-	previous := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "longwave", "session.json")
+	root := os.Getenv("XDG_CONFIG_HOME")
+	older := filepath.Join(root, "longwave", "session.json")
+	if err := atomicWriteJSON(older, SessionState{LastQuery: "older", Volume: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if state := LoadSession(); state.LastQuery != "older" {
+		t.Fatalf("older session was not restored: %+v", state)
+	}
+	previous := filepath.Join(root, "cli_radio_player", "session.json")
 	migrated := SessionState{
 		LastStation: &Station{Name: "Jazz Radio", URL: "https://example.org/jazz"},
 		LastQuery:   "jazz",
@@ -62,6 +70,25 @@ func TestSessionRestoredAfterRename(t *testing.T) {
 	}
 	if previousState, err := readSessionFile(previous); err != nil || previousState.LastQuery != "jazz" {
 		t.Fatalf("previous session changed: %+v, %v", previousState, err)
+	}
+}
+
+func TestFavoritesRestoredAfterRename(t *testing.T) {
+	useTempConfig(t)
+	root := os.Getenv("XDG_CONFIG_HOME")
+	station := Station{URL: "https://example.org/radio"}
+	previous := filepath.Join(root, "cli_radio_player", "favorites.json")
+	if err := atomicWriteJSON(previous, Favorites{Stations: []Station{station}}); err != nil {
+		t.Fatal(err)
+	}
+	favorites, err := LoadFavorites()
+	if err != nil || !favorites.Has(station) {
+		t.Fatalf("previous favorites were not restored: %+v, %v", favorites, err)
+	}
+	current := filepath.Join(root, "radio-player", "favorites.json")
+	stored, err := readFavoritesFile(current)
+	if err != nil || !stored.Has(station) {
+		t.Fatalf("favorites were not saved under the new name: %+v, %v", stored, err)
 	}
 }
 

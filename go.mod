@@ -1,4 +1,4 @@
-module cli_radio_player
+module github.com/gary21828/radio-player
 
 go 1.22
 

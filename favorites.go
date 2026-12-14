@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 )
 
-const appName = "cli_radio_player"
+const appName = "radio-player"
 
-// Previous config directory names, newest first.
-var legacyAppNames = []string{"longwave", "shortwave-term"}
+// Check previous project names in order from newest to oldest when restoring settings.
+var legacyAppNames = []string{"cli_radio_player", "longwave", "shortwave-term"}
 
 type Favorites struct {
 	Stations []Station `json:"stations"`
@@ -135,7 +135,7 @@ func atomicWriteJSON(path string, value interface{}) error {
 		return fmt.Errorf("create config directory: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(dir, ".cli_radio_player-*.json")
+	tmp, err := os.CreateTemp(dir, "."+appName+"-*.json")
 	if err != nil {
 		return err
 	}

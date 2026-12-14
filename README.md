@@ -1,4 +1,4 @@
-# cli_radio_player
+# radio-player
 
 A terminal-based internet radio player inspired by the GNOME Shortwave app.
 
@@ -8,9 +8,9 @@ Search and play from the community [Radio Browser](https://www.radio-browser.inf
 
 - Single-page dashboard with three panes: Popular, Favorites and Now Playing
 - Browse popular stations or search by name/tag/country/codec; results replace the Popular pane
-- Favorites library stored in `~/.config/cli_radio_player/favorites.json`
+- Favorites library stored in `~/.config/radio-player/favorites.json`
   (respects `$XDG_CONFIG_HOME`)
-- Session state (last station, query, volume) in `~/.config/cli_radio_player/session.json`
+- Session state (last station, query, volume) in `~/.config/radio-player/session.json`
   (respects `$XDG_CONFIG_HOME`)
 - Playback via `mpv` (preferred) or `ffplay`; the active backend is shown in the UI
 - Automatic reconnect with backoff after a stream drops
@@ -22,9 +22,9 @@ Search and play from the community [Radio Browser](https://www.radio-browser.inf
 - Clean Bubble Tea TUI
 - Failover and caching across Radio Browser servers
 
-If you upgrade from `longwave` or `shortwave-term`, the player looks for favorites
-and session settings in the previous config directories. Existing files in
-`cli_radio_player` take precedence, and future saves use that directory.
+On upgrade, the player checks `cli_radio_player`, `longwave`, and `shortwave-term`
+for missing favorites and session files, in that order. New saves go to
+`radio-player`.
 
 ## Requirements
 
@@ -52,8 +52,8 @@ sudo pacman -S mpv
 ```bash
 git clone https://github.com/gary21828/radio-player.git
 cd radio-player
-go build -o cli_radio_player .
-./cli_radio_player
+go build -o radio-player .
+./radio-player
 ```
 
 Or run directly:
